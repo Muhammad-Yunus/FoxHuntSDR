@@ -1,0 +1,6 @@
+{
+  "name": "FoxHunt SDR",
+  "description": "RF foxhunting and bearing triangulation with RTL-SDR V3 over USB-OTG, live FFT DSP, Google Maps overlays, and ARCore spatial guidance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

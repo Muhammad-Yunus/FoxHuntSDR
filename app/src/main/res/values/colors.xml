@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ice_blue_bg">#FFF4F7FA</color>
+    <color name="sky_blue_primary">#FF1E98E8</color>
+    <color name="sky_blue_soft">#FFEBF5FD</color>
+    <color name="slate_primary">#FF0F172A</color>
+    <color name="slate_secondary">#FF64748B</color>
+    <color name="pure_white">#FFFFFFFF</color>
+</resources>
