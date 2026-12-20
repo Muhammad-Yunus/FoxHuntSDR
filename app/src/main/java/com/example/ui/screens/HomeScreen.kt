@@ -315,8 +315,8 @@ fun HomeScreen(
                         Text(
                             text = when (val usb = uiState.usbState) {
                                 is UsbConnectionState.Connected -> "Streaming via ${usb.transport} • ${uiState.settings.modulation}"
-                                is UsbConnectionState.UsbClaimedPendingStream -> "USB fd=${usb.fileDescriptor} ready • Start rtl_tcp"
-                                is UsbConnectionState.Connecting -> "Connecting ${usb.transport}..."
+                                is UsbConnectionState.UsbClaimedPendingStream -> "USB init failed • Tap for rtl_tcp"
+                                is UsbConnectionState.Connecting -> "Opening ${usb.transport}..."
                                 is UsbConnectionState.PermissionRequired -> "USB Permission Required"
                                 is UsbConnectionState.Error -> "Tap to configure RTL-SDR"
                                 UsbConnectionState.Disconnected -> "Standby • Tap to Sweep"

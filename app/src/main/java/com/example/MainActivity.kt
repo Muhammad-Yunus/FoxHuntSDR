@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -196,7 +197,12 @@ private fun FoxHuntApp(viewModel: FoxHuntViewModel) {
                             )
                         )
                     },
-                    onStepGainDb = viewModel::setTunerGainDb
+                    onStepGainDb = viewModel::setTunerGainDb,
+                    onCycleModulation = {
+                        val presets = com.example.sdr.ModulationPreset.entries
+                        val curIdx = presets.indexOfFirst { it.code == uiState.settings.modulation }.coerceAtLeast(0)
+                        viewModel.setModulation(presets[(curIdx + 1) % presets.size])
+                    }
                 )
             }
 
@@ -234,12 +240,13 @@ private fun FoxHuntApp(viewModel: FoxHuntViewModel) {
             }
         }
 
-        // Floating Snackbar above bottom pill navigation bar
+        // Floating Snackbar above bottom pill navigation bar (respects 3-button/gesture bar height)
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 94.dp, start = 18.dp, end = 18.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(bottom = 96.dp, start = 18.dp, end = 18.dp)
         ) { data ->
             Snackbar(
                 snackbarData = data,

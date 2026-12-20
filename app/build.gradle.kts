@@ -128,7 +128,7 @@ dependencies {
   implementation(libs.play.services.location)
   implementation(libs.play.services.maps)
   implementation(libs.maps.compose)
-  implementation(libs.osmdroid.android)
+  implementation(libs.maplibre.android)
   implementation(libs.arcore)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

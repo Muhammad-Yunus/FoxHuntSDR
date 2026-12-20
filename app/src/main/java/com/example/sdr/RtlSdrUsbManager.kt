@@ -61,6 +61,7 @@ class RtlSdrUsbManager(
     val iqBufferFlow: SharedFlow<ByteArray> = _iqBufferFlow.asSharedFlow()
 
     private var activeUsbConnection: UsbDeviceConnection? = null
+    private var directDriver: RtlSdrDirectDriver? = null
     private var tcpSocket: Socket? = null
     private var tcpOut: DataOutputStream? = null
     private var streamJob: Job? = null
@@ -240,14 +241,78 @@ class RtlSdrUsbManager(
             }
         }
 
-        // Honest state: USB file descriptor is claimed, but no I/Q samples are streaming yet.
-        _connectionState.value = UsbConnectionState.UsbClaimedPendingStream(
-            deviceName = deviceLabel,
-            vendorId = device.vendorId,
-            productId = device.productId,
-            fileDescriptor = fd
-        )
-        _lastError.value = "USB fd=$fd claimed. Start rtl_tcp on localhost:1234 (or link librtlsdr.so) to stream live I/Q."
+        // Primary zero-dependency path: pure-Kotlin direct USB-OTG RTL2832U + R820T2/R860 driver
+        _connectionState.value = UsbConnectionState.Connecting("USB-OTG Direct")
+        streamJob = scope.launch(Dispatchers.IO) {
+            val driver = RtlSdrDirectDriver(device, conn)
+            val initResult = driver.open(
+                sampleRateHz = currentSampleRateHz,
+                freqHz = currentFreqHz,
+                gainDb = currentGainDb
+            )
+            if (!initResult.success) {
+                driver.close()
+                val msg = initResult.errorMessage ?: "Direct USB-OTG init failed. Try rtl_tcp."
+                _lastError.value = msg
+                _connectionState.value = UsbConnectionState.UsbClaimedPendingStream(
+                    deviceName = deviceLabel,
+                    vendorId = device.vendorId,
+                    productId = device.productId,
+                    fileDescriptor = fd
+                )
+                return@launch
+            }
+
+            directDriver = driver
+            _lastError.value = null
+            _connectionState.value = UsbConnectionState.Connected(
+                transport = "USB-OTG Direct",
+                deviceName = "$deviceLabel (${initResult.tunerName})",
+                sampleRateHz = currentSampleRateHz,
+                tunerGainDb = currentGainDb,
+                agcDisabled = true,
+                fileDescriptor = fd,
+                isStreamingIq = true
+            )
+
+            // Read 16 KB bulk chunks (multiple of USB max packet 512 bytes) and emit FFT frames
+            val bulkBuffer = ByteArray(16_384)
+            val frameSize = SdrConstants.FFT_SIZE * 2
+            var consecutiveTimeouts = 0
+            try {
+                while (isActive) {
+                    val read = driver.readIqBulk(bulkBuffer, bulkBuffer.size, timeoutMs = 1_500)
+                    if (read >= frameSize) {
+                        consecutiveTimeouts = 0
+                        // Copy latest full aligned FFT window to keep latency ultra-low
+                        val alignedOffset = (read - frameSize) and 0x1.inv()
+                        val frame = ByteArray(frameSize)
+                        System.arraycopy(bulkBuffer, alignedOffset, frame, 0, frameSize)
+                        _iqBufferFlow.tryEmit(frame)
+                    } else if (read == 0) {
+                        consecutiveTimeouts++
+                        if (consecutiveTimeouts >= 6) {
+                            val msg = "USB-OTG I/Q stream timed out (no samples)."
+                            _lastError.value = msg
+                            _connectionState.value = UsbConnectionState.Error(msg)
+                            break
+                        }
+                    } else {
+                        val msg = "USB-OTG bulk transfer error (code $read). Check cable connection."
+                        _lastError.value = msg
+                        _connectionState.value = UsbConnectionState.Error(msg)
+                        break
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Clean disconnect/reconnect
+            } finally {
+                if (directDriver === driver) {
+                    directDriver = null
+                }
+                driver.close()
+            }
+        }
     }
 
     private fun startNativeReadLoop() {
@@ -363,8 +428,14 @@ class RtlSdrUsbManager(
     fun setFrequencyHz(freqHz: Long) {
         val clamped = freqHz.coerceIn(SdrConstants.MIN_FREQ_HZ, SdrConstants.MAX_FREQ_HZ)
         currentFreqHz = clamped
-        if (RtlSdrNativeBridge.isNativeLibraryLoaded && activeUsbConnection != null) {
+        if (RtlSdrNativeBridge.isNativeLibraryLoaded && activeUsbConnection != null && directDriver == null) {
             RtlSdrNativeBridge.nativeSetFrequency(clamped)
+        }
+        directDriver?.let { drv ->
+            scope.launch(Dispatchers.IO) {
+                val ok = drv.setFrequency(clamped)
+                if (!ok) _lastError.value = "Failed to tune RTL-SDR to ${clamped / 1_000_000.0} MHz."
+            }
         }
         sendTcpCommandAsync(CMD_SET_FREQ, clamped.toInt())
     }
@@ -372,8 +443,14 @@ class RtlSdrUsbManager(
     fun setSampleRateHz(sampleRateHz: Int) {
         val validRate = if (sampleRateHz in SdrConstants.SAMPLE_RATES_HZ) sampleRateHz else SdrConstants.DEFAULT_SAMPLE_RATE_HZ
         currentSampleRateHz = validRate
-        if (RtlSdrNativeBridge.isNativeLibraryLoaded && activeUsbConnection != null) {
+        if (RtlSdrNativeBridge.isNativeLibraryLoaded && activeUsbConnection != null && directDriver == null) {
             RtlSdrNativeBridge.nativeSetSampleRate(validRate)
+        }
+        directDriver?.let { drv ->
+            scope.launch(Dispatchers.IO) {
+                drv.setSampleRate(validRate)
+                drv.resetBuffer()
+            }
         }
         val current = _connectionState.value
         if (current is UsbConnectionState.Connected) {
@@ -386,9 +463,14 @@ class RtlSdrUsbManager(
         val clamped = gainDb.coerceIn(0.0, 49.6)
         currentGainDb = clamped
         val tenths = (clamped * 10.0).roundToInt()
-        if (RtlSdrNativeBridge.isNativeLibraryLoaded && activeUsbConnection != null) {
+        if (RtlSdrNativeBridge.isNativeLibraryLoaded && activeUsbConnection != null && directDriver == null) {
             RtlSdrNativeBridge.nativeSetManualGainMode(true)
             RtlSdrNativeBridge.nativeSetTunerGain(tenths)
+        }
+        directDriver?.let { drv ->
+            scope.launch(Dispatchers.IO) {
+                drv.setManualGain(tenths)
+            }
         }
         val current = _connectionState.value
         if (current is UsbConnectionState.Connected) {
@@ -428,6 +510,8 @@ class RtlSdrUsbManager(
 
     fun disconnect() {
         stopStreamingOnly()
+        directDriver?.let { runCatching { it.close() } }
+        directDriver = null
         activeUsbConnection?.let {
             if (RtlSdrNativeBridge.isNativeLibraryLoaded) {
                 runCatching { RtlSdrNativeBridge.nativeClose() }
@@ -442,6 +526,8 @@ class RtlSdrUsbManager(
         val job = streamJob
         streamJob = null
         job?.cancel()
+        directDriver?.let { runCatching { it.close() } }
+        directDriver = null
         closeTcpSocket()
     }
 

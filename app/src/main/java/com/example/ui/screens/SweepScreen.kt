@@ -90,6 +90,7 @@ fun SweepScreen(
     onLockBearing: () -> Unit,
     onRequestLocationPermission: () -> Unit,
     onStepGainDb: (Double) -> Unit,
+    onCycleModulation: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isConnected = uiState.usbState is UsbConnectionState.Connected
@@ -102,7 +103,7 @@ fun SweepScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 112.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 148.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Top Header Bar
@@ -158,11 +159,22 @@ fun SweepScreen(
                                     color = SlatePrimary
                                 )
                             )
-                            Text(
-                                text = uiState.settings.modulation,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = SlateSecondary
-                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(SkyBlueSoftTint)
+                                    .clickable(onClick = onCycleModulation)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("sweep_modulation_chip")
+                            ) {
+                                Text(
+                                    text = "${uiState.settings.modulation} • Tap to switch",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SkyBluePrimary
+                                )
+                            }
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             StatusPillBadge(
@@ -173,21 +185,23 @@ fun SweepScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = when (uiState.usbState) {
-                                    is UsbConnectionState.Connected -> "RTL-SDR V3 Streaming"
-                                    is UsbConnectionState.UsbClaimedPendingStream -> "USB FD ready • Start rtl_tcp"
+                                text = when (val st = uiState.usbState) {
+                                    is UsbConnectionState.Connected -> "${st.transport} • Active"
+                                    is UsbConnectionState.Connecting -> "Opening ${st.transport}..."
+                                    is UsbConnectionState.UsbClaimedPendingStream -> "Init failed • Try rtl_tcp"
                                     is UsbConnectionState.PermissionRequired -> "USB Permission Needed"
+                                    is UsbConnectionState.Error -> st.message.take(28)
                                     else -> "Connect USB-OTG / rtl_tcp"
                                 },
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 color = SlateSecondary
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Semicircular Arc Gauge matching Sweep mockup
+                    // Semicircular Arc Gauge with generous inner clearance so text never overlaps ticks
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -199,16 +213,16 @@ fun SweepScreen(
                             hasLiveData = uiState.dspMetrics.hasLiveSignal,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(210.dp)
+                                .height(215.dp)
                         )
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(bottom = 18.dp)
+                            modifier = Modifier.padding(bottom = 8.dp)
                         ) {
                             Text(
                                 text = formatDbm(liveRssi),
                                 style = TabularNumericStyle.copy(
-                                    fontSize = 36.sp,
+                                    fontSize = 34.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SlatePrimary
                                 )
@@ -498,11 +512,13 @@ private fun RssiArcGauge(
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        val strokeOuter = 20.dp.toPx()
-        val arcDiameter = size.minDimension * 0.92f
+        val strokeOuter = 18.dp.toPx()
+        val maxDiameterByWidth = size.width - strokeOuter * 1.4f
+        val maxDiameterByHeight = (size.height - strokeOuter * 1.1f) * 2f
+        val arcDiameter = minOf(maxDiameterByWidth, maxDiameterByHeight).coerceAtLeast(120f)
         val topLeft = Offset(
             x = (size.width - arcDiameter) / 2f,
-            y = size.height - arcDiameter / 2f - strokeOuter * 0.35f
+            y = size.height - arcDiameter / 2f - strokeOuter * 0.45f
         )
         val arcSize = Size(arcDiameter, arcDiameter)
 
@@ -517,10 +533,10 @@ private fun RssiArcGauge(
             style = Stroke(width = strokeOuter, cap = StrokeCap.Round)
         )
 
-        // Inner tick marks (60 ticks across 180 deg)
+        // Inner tick marks (60 ticks across 180 deg, shorter so center dBm reading sits in open space)
         val center = Offset(topLeft.x + arcDiameter / 2f, topLeft.y + arcDiameter / 2f)
-        val outerR = arcDiameter / 2f - strokeOuter * 0.9f
-        val innerR = outerR - 16.dp.toPx()
+        val outerR = arcDiameter / 2f - strokeOuter * 0.82f
+        val innerR = outerR - 10.dp.toPx()
         val tickCount = 60
         for (i in 0..tickCount) {
             val frac = i.toFloat() / tickCount

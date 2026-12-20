@@ -91,8 +91,9 @@ import com.google.maps.android.compose.Polygon
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
 import kotlinx.coroutines.launch
-import org.osmdroid.util.GeoPoint
-import org.osmdroid.views.MapView
+import org.maplibre.android.camera.CameraUpdateFactory as MlCameraUpdateFactory
+import org.maplibre.android.geometry.LatLng as MlLatLng
+import org.maplibre.android.maps.MapLibreMap
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -121,8 +122,8 @@ fun MapScreen(
     val scope = rememberCoroutineScope()
     var showWedges by remember { mutableStateOf(true) }
     var showBreadcrumbs by remember { mutableStateOf(true) }
-    var osmMapView by remember { mutableStateOf<MapView?>(null) }
-    var useStandardOsmTiles by remember { mutableStateOf(false) }
+    var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
+    var useDetailedStyle by remember { mutableStateOf(false) }
     val hasValidMapsKey = remember {
         BuildConfig.MAPS_API_KEY.isNotBlank() && BuildConfig.MAPS_API_KEY != "MY_MAPS_API_KEY"
     }
@@ -298,13 +299,13 @@ fun MapScreen(
                             }
                         }
                     } else {
-                        // Free native OpenStreetMap (OSMDroid) fallback when MAPS_API_KEY is unset
-                        OsmTriangulationMap(
+                        // Watermark-free OpenFreeMap vector tiles (MapLibre) fallback when MAPS_API_KEY is unset
+                        MapLibreTriangulationMap(
                             uiState = uiState,
                             showWedges = showWedges,
                             showBreadcrumbs = showBreadcrumbs,
-                            useStandardOsmTiles = useStandardOsmTiles,
-                            onMapReady = { osmMapView = it },
+                            useDetailedStyle = useDetailedStyle,
+                            onMapReady = { mapLibreMap = it },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -361,7 +362,7 @@ fun MapScreen(
                                 if (hasValidMapsKey) {
                                     scope.launch { cameraState.animate(CameraUpdateFactory.zoomIn()) }
                                 } else {
-                                    osmMapView?.controller?.zoomIn()
+                                    mapLibreMap?.animateCamera(MlCameraUpdateFactory.zoomIn(), 250)
                                 }
                             },
                             containerColor = SurfacePureWhite.copy(alpha = 0.95f),
@@ -376,7 +377,7 @@ fun MapScreen(
                                 if (hasValidMapsKey) {
                                     scope.launch { cameraState.animate(CameraUpdateFactory.zoomOut()) }
                                 } else {
-                                    osmMapView?.controller?.zoomOut()
+                                    mapLibreMap?.animateCamera(MlCameraUpdateFactory.zoomOut(), 250)
                                 }
                             },
                             containerColor = SurfacePureWhite.copy(alpha = 0.95f),
@@ -393,10 +394,12 @@ fun MapScreen(
                                         cameraState.animate(CameraUpdateFactory.newLatLngZoom(defaultLatLng, 16f))
                                     }
                                 } else {
-                                    osmMapView?.controller?.animateTo(
-                                        GeoPoint(defaultLatLng.latitude, defaultLatLng.longitude),
-                                        16.0,
-                                        null
+                                    mapLibreMap?.animateCamera(
+                                        MlCameraUpdateFactory.newLatLngZoom(
+                                            MlLatLng(defaultLatLng.latitude, defaultLatLng.longitude),
+                                            16.0
+                                        ),
+                                        400
                                     )
                                 }
                             },
@@ -424,7 +427,7 @@ fun MapScreen(
                     val distText = uiState.distanceToEstimateMeters?.let {
                         String.format(Locale.US, "Est. %.0f m", it)
                     } ?: if (!hasValidMapsKey) {
-                        if (useStandardOsmTiles) "OSM Mapnik" else "OpenStreetMap"
+                        if (useDetailedStyle) "OpenFreeMap Liberty" else "OpenFreeMap Light"
                     } else {
                         "Awaiting Fix"
                     }
@@ -493,13 +496,13 @@ fun MapScreen(
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .background(SurfacePureWhite)
-                            .clickable { useStandardOsmTiles = !useStandardOsmTiles }
+                            .clickable { useDetailedStyle = !useDetailedStyle }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .testTag("map_osm_tile_toggle"),
+                            .testTag("map_style_toggle"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (useStandardOsmTiles) "Positron" else "Mapnik",
+                            text = if (useDetailedStyle) "Positron" else "Liberty",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = SkyBluePrimary

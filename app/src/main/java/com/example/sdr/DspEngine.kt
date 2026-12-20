@@ -124,11 +124,15 @@ class DspEngine(
             -120f
         }
 
-        val noiseFloorDbfs = if (noiseCount > 0) {
+        val noiseFloorDbfs = if (noiseCount >= 32) {
             Arrays.sort(noiseBuf, 0, noiseCount)
             noiseBuf[noiseCount / 2] // Median rejects adjacent interferers
         } else {
-            -100f
+            // Wideband signals (e.g. WFM 180 kHz @ 250 kSPS) leave few out-of-band bins;
+            // use the 20th percentile of the entire spectrum as the real live noise floor.
+            System.arraycopy(powerDb, 0, noiseBuf, 0, fftSize)
+            Arrays.sort(noiseBuf, 0, fftSize)
+            noiseBuf[(fftSize * 0.20f).toInt().coerceIn(0, fftSize - 1)]
         }
 
         val totalOffset = calibrationOffsetDb + attenuatorDb

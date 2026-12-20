@@ -52,5 +52,5 @@
     <string name="rationale_location">High-accuracy GPS is required to geolocate locked bearings and calculate ENU triangulation intersections.</string>
     <string name="rationale_camera">Camera access enables ARCore spatial target guidance and the live horizon bearing overlay.</string>
     <string name="rationale_usb">Grant USB-OTG host access to stream real I/Q samples from your RTL-SDR V3 receiver.</string>
-    <string name="maps_key_missing_hint">Using free OpenStreetMap (OSMDroid). Add MAPS_API_KEY in Secrets to enable Google Maps.</string>
+    <string name="maps_key_missing_hint">Free OpenFreeMap vector tiles (MapLibre). Add MAPS_API_KEY for Google Maps.</string>
 </resources>
