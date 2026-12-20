@@ -2,7 +2,9 @@ package com.example
 
 import com.example.sdr.DspEngine
 import com.example.sdr.ModulationPreset
+import com.example.sdr.SamplingMode
 import com.example.sdr.SdrConstants
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -90,5 +92,15 @@ class DspEngineTest {
         )
         assertTrue("Expected ADC overload detection", metrics.isOverloaded)
         assertTrue(metrics.overloadPercent > SdrConstants.OVERLOAD_THRESHOLD_PERCENT)
+    }
+
+    @Test
+    fun autoSamplingModeSwitchesAt30MhzThreshold() {
+        assertEquals(SamplingMode.DIRECT_Q, SamplingMode.AUTO.resolveForFrequency(7_050_000L))
+        assertEquals(SamplingMode.DIRECT_Q, SamplingMode.AUTO.resolveForFrequency(29_999_999L))
+        assertEquals(SamplingMode.QUADRATURE, SamplingMode.AUTO.resolveForFrequency(30_000_000L))
+        assertEquals(SamplingMode.QUADRATURE, SamplingMode.AUTO.resolveForFrequency(100_890_000L))
+        assertEquals(SamplingMode.DIRECT_I, SamplingMode.DIRECT_I.resolveForFrequency(145_500_000L))
+        assertEquals(SamplingMode.QUADRATURE, SamplingMode.QUADRATURE.resolveForFrequency(7_050_000L))
     }
 }

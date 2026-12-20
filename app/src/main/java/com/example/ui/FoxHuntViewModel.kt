@@ -26,6 +26,7 @@ import com.example.sdr.ModulationPreset
 import com.example.sdr.RssiHistoryPoint
 import com.example.sdr.RtlSdrNativeBridge
 import com.example.sdr.RtlSdrUsbManager
+import com.example.sdr.SamplingMode
 import com.example.sdr.SdrConstants
 import com.example.sdr.UsbConnectionState
 import com.example.sensor.GpsLocationState
@@ -144,7 +145,8 @@ class FoxHuntViewModel(application: Application) : AndroidViewModel(application)
                     usbManager.configureInitialParams(
                         freqHz = cfg.frequencyHz,
                         sampleRateHz = cfg.sampleRateHz,
-                        gainDb = cfg.tunerGainDb
+                        gainDb = cfg.tunerGainDb,
+                        samplingMode = SamplingMode.fromStoredName(cfg.samplingMode)
                     )
                 }
             }
@@ -314,13 +316,23 @@ class FoxHuntViewModel(application: Application) : AndroidViewModel(application)
 
     fun scanAndConnectUsb() {
         val cfg = settingsState.value
-        usbManager.configureInitialParams(cfg.frequencyHz, cfg.sampleRateHz, cfg.tunerGainDb)
+        usbManager.configureInitialParams(
+            cfg.frequencyHz,
+            cfg.sampleRateHz,
+            cfg.tunerGainDb,
+            SamplingMode.fromStoredName(cfg.samplingMode)
+        )
         usbManager.scanAndConnectUsb()
     }
 
     fun connectRtlTcp(host: String, port: Int) {
         val cfg = settingsState.value
-        usbManager.configureInitialParams(cfg.frequencyHz, cfg.sampleRateHz, cfg.tunerGainDb)
+        usbManager.configureInitialParams(
+            cfg.frequencyHz,
+            cfg.sampleRateHz,
+            cfg.tunerGainDb,
+            SamplingMode.fromStoredName(cfg.samplingMode)
+        )
         viewModelScope.launch {
             settingsRepo.updateRtlTcpEndpoint(host, port)
         }
@@ -352,6 +364,19 @@ class FoxHuntViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { settingsRepo.updateSampleRate(valid) }
         usbManager.setSampleRateHz(valid)
         dspEngine.resetPeakNull()
+    }
+
+    fun setSamplingMode(mode: SamplingMode) {
+        viewModelScope.launch { settingsRepo.updateSamplingMode(mode) }
+        usbManager.setSamplingMode(mode)
+        dspEngine.resetPeakNull()
+        _rssiHistory.value = emptyList()
+        val resolved = mode.resolveForFrequency(settingsState.value.frequencyHz)
+        _statusBanner.value = if (mode == SamplingMode.AUTO) {
+            "Sampling: Auto (active ${resolved.shortLabel} @ ${String.format(java.util.Locale.US, "%.3f", settingsState.value.frequencyHz / 1_000_000.0)} MHz)."
+        } else {
+            "Sampling mode set to ${mode.label}."
+        }
     }
 
     fun setModulation(preset: ModulationPreset) {

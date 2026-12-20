@@ -2,11 +2,4 @@
 <resources>
     <!-- Realtek RTL2832U / RTL-SDR Blog V3 (0x0BDA:0x2838) -->
     <usb-device vendor-id="3034" product-id="10296" />
-    <!-- Generic RTL2832U (0x0BDA:0x2832) -->
-    <usb-device vendor-id="3034" product-id="10290" />
-    <!-- Generic RTL2832U R820T2 variant (0x0BDA:0x2831) -->
-    <usb-device vendor-id="3034" product-id="10289" />
-    <!-- Terratec NOXON / SDR dongles -->
-    <usb-device vendor-id="3277" product-id="179" />
-    <usb-device vendor-id="7504" product-id="24705" />
 </resources>

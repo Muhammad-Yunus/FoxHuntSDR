@@ -36,19 +36,31 @@ class RtlSdrDirectDriver(
     @Volatile
     private var currentGainTenthsDb: Int = 280
 
+    @Volatile
+    private var currentSamplingMode: SamplingMode = SamplingMode.AUTO
+
+    @Volatile
+    private var appliedDirectMode: Int = -1
+
     data class InitResult(
         val success: Boolean,
-        val tunerName: String = "R820T2",
+        val tunerName: String = "R820T2/R860",
         val chipIdHex: String = "",
+        val activeSamplingMode: SamplingMode = SamplingMode.QUADRATURE,
         val errorMessage: String? = null
     )
 
     @Synchronized
-    fun open(sampleRateHz: Int, freqHz: Long, gainDb: Double): InitResult {
+    fun open(
+        sampleRateHz: Int,
+        freqHz: Long,
+        gainDb: Double,
+        samplingMode: SamplingMode = SamplingMode.AUTO
+    ): InitResult {
         close()
 
         val usbInterface = findBulkInterface(device)
-            ?: return InitResult(false, errorMessage = "No USB bulk-IN interface found on RTL-SDR.")
+            ?: return InitResult(false, errorMessage = "No USB bulk-IN interface found on RTL-SDR V3.")
         val endpoint = findBulkInEndpoint(usbInterface)
             ?: return InitResult(false, errorMessage = "No USB bulk-IN endpoint found on interface ${usbInterface.id}.")
 
@@ -59,10 +71,12 @@ class RtlSdrDirectDriver(
         bulkInEndpoint = endpoint
 
         return try {
-            // Reset shadow array for a clean power-up
+            // Reset shadow array and sampling mode cache for a clean power-up
             R82XX_INIT_ARRAY.copyInto(shadowRegs)
+            appliedDirectMode = -1
+            currentSamplingMode = samplingMode
 
-            // 1. Verify dummy USB read works (wakes RTL2832U controller on some OTG hubs)
+            // 1. Verify dummy USB control write works (wakes RTL2832U controller on OTG hubs)
             val testOk = writeReg(USBB, USB_SYSCTL, 0x09, 1)
             if (!testOk) {
                 throw IllegalStateException("USB control transfer failed (USB_SYSCTL). Check OTG cable power.")
@@ -71,49 +85,57 @@ class RtlSdrDirectDriver(
             // 2. Initialize RTL2832U baseband & demodulator
             initBaseband()
 
-            // 3. Enable I2C repeater and probe Rafael Micro R820T/R820T2/R860 tuner
+            // 3. Enable I2C repeater and probe Rafael Micro R820T2 / R860 tuner at 0x34.
+            // IMPORTANT: Per osmocom librtlsdr, reg 0x00 returns 0x69 RAW on the wire (do NOT bitRev!).
             setI2cRepeater(true)
-            val rawChipId = i2cReadReg(R820T_I2C_ADDR, 0x00)
-            val chipId = if (rawChipId >= 0) bitRev(rawChipId) else -1
-            val chipIdHex = if (chipId >= 0) "0x%02X".format(chipId) else "N/A"
-            Log.i(TAG, "Probed R82xx chip ID: raw=$rawChipId rev=$chipIdHex")
+            var rawChipId = i2cReadReg(R820T_I2C_ADDR, 0x00)
+            if (rawChipId < 0) {
+                try { Thread.sleep(15L) } catch (_: InterruptedException) {}
+                rawChipId = i2cReadReg(R820T_I2C_ADDR, 0x00)
+            }
+            val revChipId = if (rawChipId >= 0) bitRev(rawChipId) else -1
+            val rawHex = if (rawChipId >= 0) "0x%02X".format(rawChipId) else "N/A"
+            val revHex = if (revChipId >= 0) "0x%02X".format(revChipId) else "N/A"
+            Log.i(TAG, "Probed RTL-SDR V3 R82xx chip ID on I2C 0x34: raw=$rawHex rev=$revHex")
 
-            val tunerName = when (chipId) {
-                0x69 -> "R820T2 / R860"
-                0x74 -> "R828D"
-                else -> {
-                    setI2cRepeater(false)
-                    // Still accept unknown only if we clearly report why probing failed
-                    throw IllegalStateException(
-                        "Unsupported or unresponsive tuner on I2C 0x34 (chip ID=$chipIdHex). Use rtl_tcp if using E4000/FC0012."
-                    )
-                }
+            val tunerName = if (rawChipId == R820T_CHECK_VAL) {
+                "R820T2 / R860"
+            } else {
+                setI2cRepeater(false)
+                throw IllegalStateException(
+                    "Expected RTL-SDR V3 tuner R820T2/R860 (0x69) on I2C 0x34, got $rawHex (rev=$revHex)."
+                )
             }
 
-            // 4. Initialize R82xx registers, IF mode, and lock to 3.57 MHz low-IF
+            // 4. Initialize R820T2/R860 registers and leave repeater closed
             initR82xx()
             setI2cRepeater(false)
 
-            // Configure RTL2832U demodulator for R820T2 low-IF (3.57 MHz) + spectral inversion
-            setIfFreq(R82XX_IF_FREQ_HZ)
-            demodWriteReg(1, 0x15, 0x01, 1) // High-side injection spectrum inversion
-
-            // 5. Apply sample rate, manual gain (AGC OFF), and target frequency
+            // 5. Apply sample rate, manual gain (AGC OFF), sampling mode & target frequency
             currentSampleRateHz = sampleRateHz
-            currentFreqHz = freqHz
-            currentGainTenthsDb = (gainDb * 10.0).roundToInt()
+            currentFreqHz = freqHz.coerceIn(SdrConstants.MIN_FREQ_HZ, SdrConstants.MAX_FREQ_HZ)
+            currentGainTenthsDb = (gainDb * 10.0).roundToInt().coerceIn(0, 496)
 
-            setSampleRate(sampleRateHz)
-            setManualGain(currentGainTenthsDb)
-            setFrequency(freqHz)
+            setSampleRate(currentSampleRateHz)
+            val resolved = currentSamplingMode.resolveForFrequency(currentFreqHz)
+            applySamplingHardware(resolved.code, currentFreqHz)
+            if (resolved == SamplingMode.QUADRATURE) {
+                setManualGain(currentGainTenthsDb)
+            }
+            setFrequency(currentFreqHz)
             resetBuffer()
 
             isOpen = true
-            InitResult(success = true, tunerName = tunerName, chipIdHex = chipIdHex)
+            InitResult(
+                success = true,
+                tunerName = tunerName,
+                chipIdHex = rawHex,
+                activeSamplingMode = resolved
+            )
         } catch (e: Exception) {
-            Log.e(TAG, "RTL-SDR direct USB init failed", e)
+            Log.e(TAG, "RTL-SDR V3 direct USB init failed", e)
             close()
-            InitResult(success = false, errorMessage = e.message ?: "USB-OTG initialization error")
+            InitResult(false, errorMessage = e.message ?: "USB-OTG initialization error")
         }
     }
 
@@ -121,9 +143,8 @@ class RtlSdrDirectDriver(
     fun setSampleRate(sampRateHz: Int): Boolean {
         val rate = sampRateHz.coerceIn(225_001, 3_200_000)
         val rsampRatio = ((RTL_XTAL_HZ.toLong() shl 22) / rate.toLong()) and 0x0FFFFFFCL
-        val realRsampRatio = rsampRatio
-        val high = ((realRsampRatio shr 16) and 0xFFFFL).toInt()
-        val low = (realRsampRatio and 0xFFFFL).toInt()
+        val high = ((rsampRatio shr 16) and 0xFFFFL).toInt()
+        val low = (rsampRatio and 0xFFFFL).toInt()
 
         var ok = true
         ok = demodWriteReg(1, 0x9F, high, 2) && ok
@@ -134,8 +155,8 @@ class RtlSdrDirectDriver(
 
         if (ok) {
             currentSampleRateHz = rate
-            // Keep R82xx IF bandwidth matched conservatively for requested span
-            if (isOpen) {
+            // Keep R820T2 IF filter updated when in quadrature mode
+            if (isOpen && appliedDirectMode == 0) {
                 setI2cRepeater(true)
                 runCatching { r82xxSetBandwidth(rate) }
                 setI2cRepeater(false)
@@ -145,26 +166,61 @@ class RtlSdrDirectDriver(
     }
 
     @Synchronized
+    fun setSamplingMode(mode: SamplingMode): Boolean {
+        currentSamplingMode = mode
+        if (!isOpen) return true
+        val resolved = mode.resolveForFrequency(currentFreqHz)
+        val ok = applySamplingHardware(resolved.code, currentFreqHz)
+        val tuned = setFrequency(currentFreqHz)
+        resetBuffer()
+        return ok && tuned
+    }
+
+    fun getResolvedSamplingMode(freqHz: Long = currentFreqHz): SamplingMode {
+        return currentSamplingMode.resolveForFrequency(freqHz)
+    }
+
+    @Synchronized
     fun setFrequency(freqHz: Long): Boolean {
         val clamped = freqHz.coerceIn(SdrConstants.MIN_FREQ_HZ, SdrConstants.MAX_FREQ_HZ)
-        val loFreq = clamped + R82XX_IF_FREQ_HZ
-        setI2cRepeater(true)
-        return try {
-            val muxOk = r82xxSetMux(loFreq)
-            val pllLocked = r82xxSetPll(loFreq)
-            if (muxOk) currentFreqHz = clamped
-            if (!pllLocked) {
-                Log.w(TAG, "R82xx PLL did not report lock bit at ${clamped / 1_000_000.0} MHz")
+        val resolved = currentSamplingMode.resolveForFrequency(clamped)
+        if (appliedDirectMode != resolved.code) {
+            applySamplingHardware(resolved.code, clamped)
+            resetBuffer()
+        }
+
+        return if (resolved != SamplingMode.QUADRATURE) {
+            // Direct sampling (I or Q branch): tune RTL2832U internal DDC (Nyquist-folded modulo 28.8 MHz)
+            val foldedFreqHz = clamped % RTL_XTAL_HZ.toLong()
+            val ok = setIfFreq(foldedFreqHz)
+            if (ok) currentFreqHz = clamped
+            ok
+        } else {
+            // Quadrature mode: tune R820T2/R860 low-IF mixer (high-side LO = rf + 3.57 MHz)
+            val loFreq = clamped + R82XX_IF_FREQ_HZ
+            setI2cRepeater(true)
+            try {
+                val muxOk = r82xxSetMux(loFreq)
+                val pllLocked = r82xxSetPll(loFreq)
+                if (muxOk) currentFreqHz = clamped
+                if (!pllLocked) {
+                    Log.w(TAG, "R820T2 PLL lock bit not set at ${clamped / 1_000_000.0} MHz")
+                }
+                muxOk
+            } finally {
+                setI2cRepeater(false)
             }
-            muxOk
-        } finally {
-            setI2cRepeater(false)
         }
     }
 
     @Synchronized
     fun setManualGain(gainTenthsDb: Int): Boolean {
         val clamped = gainTenthsDb.coerceIn(0, 496)
+        currentGainTenthsDb = clamped
+        // Skip R820T2 gain writes while tuner is bypassed in direct sampling mode
+        if (appliedDirectMode > 0) {
+            return demodWriteReg(0, 0x19, 0x05, 1)
+        }
         setI2cRepeater(true)
         return try {
             // Force AGC OFF: LNA manual (reg 0x05 bit 4 = 1), Mixer manual (reg 0x07 bit 4 = 0)
@@ -189,11 +245,53 @@ class RtlSdrDirectDriver(
             ok = r82xxWriteMask(0x07, mixIndex and 0x0F, 0x0F) && ok
             // Ensure RTL2832U digital AGC stays disabled (SDR mode)
             ok = demodWriteReg(0, 0x19, 0x05, 1) && ok
-            currentGainTenthsDb = clamped
             ok
         } finally {
             setI2cRepeater(false)
         }
+    }
+
+    /**
+     * Exact osmocom rtlsdr_set_direct_sampling register sequence for RTL-SDR Blog V3:
+     *  - mode 0 (QUADRATURE): Wake R820T2, enable 3.57 MHz low-IF + spectrum inversion, I-ADC (0x80)
+     *  - mode 1 (DIRECT_I):   Standby R820T2, disable zero-IF/inversion, I-ADC (0x80), DDC tuning
+     *  - mode 2 (DIRECT_Q):   Standby R820T2, disable zero-IF/inversion, Q-ADC (0x90 — V3 HF path), DDC tuning
+     */
+    private fun applySamplingHardware(directMode: Int, freqHz: Long): Boolean {
+        val ok: Boolean
+        if (directMode == 0) {
+            setI2cRepeater(true)
+            runCatching { r82xxWriteMask(0x06, 0x00, 0x40) } // Wake R820T2/R860
+            setI2cRepeater(false)
+
+            var r = demodWriteReg(1, 0xB1, 0x1B, 1) // Disable zero-IF mode (R820T2 low-IF)
+            r = demodWriteReg(1, 0x15, 0x01, 1) && r // Enable spectrum inversion (high-side LO)
+            r = demodWriteReg(0, 0x08, 0x4D, 1) && r // In-phase ADC path
+            r = demodWriteReg(0, 0x06, 0x80, 1) && r // Select I-ADC input
+            r = demodWriteReg(0, 0x19, 0x05, 1) && r // SDR mode, digital AGC OFF
+            r = setIfFreq(R82XX_IF_FREQ_HZ) && r
+            appliedDirectMode = 0
+            setManualGain(currentGainTenthsDb)
+            ok = r
+            Log.i(TAG, "Switched RTL-SDR V3 to QUADRATURE (R820T2 low-IF 3.57 MHz) for ${freqHz / 1_000_000.0} MHz")
+        } else {
+            val adcRegVal = if (directMode == 2) 0x90 else 0x80
+            setI2cRepeater(true)
+            runCatching { r82xxWriteMask(0x06, 0x40, 0x40) } // Standby R820T2/R860
+            setI2cRepeater(false)
+
+            var r = demodWriteReg(1, 0xB1, 0x1A, 1) // Disable zero-IF mode for direct sampling
+            r = demodWriteReg(1, 0x15, 0x00, 1) && r // Disable spectrum inversion
+            r = demodWriteReg(0, 0x08, 0x4D, 1) && r // Single ADC input path
+            r = demodWriteReg(0, 0x06, adcRegVal, 1) && r // 0x90 = Q-branch (V3 HF), 0x80 = I-branch
+            r = demodWriteReg(0, 0x19, 0x05, 1) && r // SDR mode, digital AGC OFF
+            r = setIfFreq(freqHz % RTL_XTAL_HZ.toLong()) && r
+            appliedDirectMode = directMode
+            ok = r
+            val branch = if (directMode == 2) "Q-BRANCH (V3 HF)" else "I-BRANCH"
+            Log.i(TAG, "Switched RTL-SDR V3 to DIRECT SAMPLING $branch for ${freqHz / 1_000_000.0} MHz")
+        }
+        return ok
     }
 
     @Synchronized
@@ -217,6 +315,7 @@ class RtlSdrDirectDriver(
     @Synchronized
     fun close() {
         isOpen = false
+        appliedDirectMode = -1
         claimedInterface?.let { intf ->
             runCatching { connection.releaseInterface(intf) }
         }
@@ -435,11 +534,12 @@ class RtlSdrDirectDriver(
 
     private fun writeReg(block: Int, addr: Int, value: Int, len: Int): Boolean {
         val data = ByteArray(len)
+        // Osmocom librtlsdr sends 16-bit USB register values in big-endian byte order
         if (len == 1) {
             data[0] = (value and 0xFF).toByte()
         } else {
-            data[0] = (value and 0xFF).toByte()
-            data[1] = ((value shr 8) and 0xFF).toByte()
+            data[0] = ((value shr 8) and 0xFF).toByte()
+            data[1] = (value and 0xFF).toByte()
         }
         val index = (block shl 8) or 0x10
         val rc = connection.controlTransfer(CTRL_OUT, 0, addr, index, data, len, USB_TIMEOUT_MS)
@@ -532,9 +632,10 @@ class RtlSdrDirectDriver(
         private const val DEMOD_CTL = 0x3000
         private const val DEMOD_CTL_1 = 0x300B
 
-        // Clock & IF constants (RTL-SDR Blog V3 28.8 MHz TCXO + R820T2 3.57 MHz IF)
+        // Clock & IF constants (RTL-SDR Blog V3 28.8 MHz TCXO + R820T2/R860 3.57 MHz IF)
         private const val RTL_XTAL_HZ = 28_800_000
         private const val R820T_I2C_ADDR = 0x34
+        private const val R820T_CHECK_VAL = 0x69
         private const val REG_SHADOW_START = 0x05
         private const val R82XX_IF_FREQ_HZ = 3_570_000L
         private const val VCO_MIN_HZ = 1_770_000_000L

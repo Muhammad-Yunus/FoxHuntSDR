@@ -17,7 +17,8 @@ sealed interface UsbConnectionState {
         val tunerGainDb: Double,
         val agcDisabled: Boolean = true,
         val fileDescriptor: Int? = null,
-        val isStreamingIq: Boolean = false
+        val isStreamingIq: Boolean = false,
+        val activeSamplingMode: SamplingMode = SamplingMode.QUADRATURE
     ) : UsbConnectionState
     data class Error(val message: String) : UsbConnectionState
 }
@@ -58,6 +59,35 @@ enum class HuntMode {
     NULL
 }
 
+/**
+ * RTL-SDR Blog V3 sampling architecture selector.
+ * - AUTO: Dynamically uses Q-branch direct sampling below 30 MHz and R820T2 quadrature sampling at >= 30 MHz.
+ * - QUADRATURE: Always routes RF through R820T2/R860 low-IF mixer (3.57 MHz IF).
+ * - DIRECT_I: Bypasses tuner, feeds RTL2832U I-ADC directly.
+ * - DIRECT_Q: Bypasses tuner, feeds RTL2832U Q-ADC directly (RTL-SDR Blog V3 internal HF path).
+ */
+enum class SamplingMode(
+    val code: Int,
+    val label: String,
+    val shortLabel: String
+) {
+    AUTO(-1, "Auto (<30M Q / ≥30M Quad)", "Auto"),
+    QUADRATURE(0, "Quadrature (R820T2)", "Quad"),
+    DIRECT_I(1, "Direct I-Branch", "Dir-I"),
+    DIRECT_Q(2, "Direct Q-Branch (V3 HF)", "Dir-Q");
+
+    fun resolveForFrequency(freqHz: Long): SamplingMode {
+        if (this != AUTO) return this
+        return if (freqHz < SdrConstants.DIRECT_SAMPLING_THRESHOLD_HZ) DIRECT_Q else QUADRATURE
+    }
+
+    companion object {
+        fun fromStoredName(name: String?): SamplingMode {
+            return entries.firstOrNull { it.name == name } ?: AUTO
+        }
+    }
+}
+
 data class DspMetrics(
     val rssiDbm: Float? = null,
     val peakRssiDbm: Float? = null,
@@ -85,16 +115,14 @@ object SdrConstants {
     const val RTL_SDR_VENDOR_ID = 0x0BDA // 3034
     const val RTL_SDR_V3_PRODUCT_ID = 0x2838 // 10296
 
-    // Real R820T2 / R860 tuning range in Hz
-    const val MIN_FREQ_HZ = 24_000_000L
+    // RTL-SDR Blog V3 tuning range: 500 kHz (Q-branch direct sampling) to 1766 MHz (R820T2/R860)
+    const val MIN_FREQ_HZ = 500_000L
+    const val DIRECT_SAMPLING_THRESHOLD_HZ = 30_000_000L
     const val MAX_FREQ_HZ = 1_766_000_000L
 
+    // Strictly RTL-SDR Blog V3 (RTL2832U + R820T2/R860, 28.8 MHz TCXO, internal HF Q-branch)
     val SUPPORTED_USB_IDS: Set<Pair<Int, Int>> = setOf(
-        0x0BDA to 0x2838,
-        0x0BDA to 0x2832,
-        0x0BDA to 0x2831,
-        0x0CCD to 0x00B3,
-        0x1D50 to 0x6081
+        RTL_SDR_VENDOR_ID to RTL_SDR_V3_PRODUCT_ID
     )
 
     // Standard R820T2 / RTL-SDR Blog V3 manual tuner gain steps (dB)

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.sdr.SamplingMode
 import com.example.sdr.SdrConstants
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,7 +25,8 @@ data class SdrSettings(
     val rtlTcpHost: String = SdrConstants.DEFAULT_RTL_TCP_HOST,
     val rtlTcpPort: Int = SdrConstants.DEFAULT_RTL_TCP_PORT,
     val modulation: String = "NFM",
-    val channelBandwidthHz: Int = SdrConstants.DEFAULT_CHANNEL_BW_HZ
+    val channelBandwidthHz: Int = SdrConstants.DEFAULT_CHANNEL_BW_HZ,
+    val samplingMode: String = SamplingMode.AUTO.name
 )
 
 class SettingsRepository(private val context: Context) {
@@ -39,6 +41,7 @@ class SettingsRepository(private val context: Context) {
         val RTL_TCP_PORT = intPreferencesKey("rtl_tcp_port")
         val MODULATION = stringPreferencesKey("modulation")
         val CHANNEL_BW_HZ = intPreferencesKey("channel_bw_hz")
+        val SAMPLING_MODE = stringPreferencesKey("sampling_mode")
     }
 
     val settings: Flow<SdrSettings> = context.dataStore.data.map { prefs ->
@@ -52,7 +55,8 @@ class SettingsRepository(private val context: Context) {
             rtlTcpHost = prefs[Keys.RTL_TCP_HOST] ?: SdrConstants.DEFAULT_RTL_TCP_HOST,
             rtlTcpPort = prefs[Keys.RTL_TCP_PORT] ?: SdrConstants.DEFAULT_RTL_TCP_PORT,
             modulation = prefs[Keys.MODULATION] ?: "NFM",
-            channelBandwidthHz = prefs[Keys.CHANNEL_BW_HZ] ?: SdrConstants.DEFAULT_CHANNEL_BW_HZ
+            channelBandwidthHz = prefs[Keys.CHANNEL_BW_HZ] ?: SdrConstants.DEFAULT_CHANNEL_BW_HZ,
+            samplingMode = prefs[Keys.SAMPLING_MODE] ?: SamplingMode.AUTO.name
         )
     }
 
@@ -91,6 +95,12 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.MODULATION] = modulation
             it[Keys.CHANNEL_BW_HZ] = bandwidthHz
+        }
+    }
+
+    suspend fun updateSamplingMode(mode: SamplingMode) {
+        context.dataStore.edit {
+            it[Keys.SAMPLING_MODE] = mode.name
         }
     }
 }

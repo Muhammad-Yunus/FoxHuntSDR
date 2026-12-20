@@ -103,7 +103,7 @@ fun SweepScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 148.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 176.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Top Header Bar
@@ -186,12 +186,12 @@ fun SweepScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = when (val st = uiState.usbState) {
-                                    is UsbConnectionState.Connected -> "${st.transport} • Active"
+                                    is UsbConnectionState.Connected -> "${st.activeSamplingMode.shortLabel} • ${st.transport}"
                                     is UsbConnectionState.Connecting -> "Opening ${st.transport}..."
-                                    is UsbConnectionState.UsbClaimedPendingStream -> "Init failed • Try rtl_tcp"
+                                    is UsbConnectionState.UsbClaimedPendingStream -> "V3 init failed • Tap gear"
                                     is UsbConnectionState.PermissionRequired -> "USB Permission Needed"
                                     is UsbConnectionState.Error -> st.message.take(28)
-                                    else -> "Connect USB-OTG / rtl_tcp"
+                                    else -> "Connect RTL-SDR V3 USB-OTG"
                                 },
                                 fontSize = 11.sp,
                                 color = SlateSecondary

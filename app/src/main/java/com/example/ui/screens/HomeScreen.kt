@@ -314,11 +314,11 @@ fun HomeScreen(
                         }
                         Text(
                             text = when (val usb = uiState.usbState) {
-                                is UsbConnectionState.Connected -> "Streaming via ${usb.transport} • ${uiState.settings.modulation}"
-                                is UsbConnectionState.UsbClaimedPendingStream -> "USB init failed • Tap for rtl_tcp"
+                                is UsbConnectionState.Connected -> "Live ${usb.activeSamplingMode.shortLabel} • ${uiState.settings.modulation}"
+                                is UsbConnectionState.UsbClaimedPendingStream -> "USB init failed • Tap Setup"
                                 is UsbConnectionState.Connecting -> "Opening ${usb.transport}..."
                                 is UsbConnectionState.PermissionRequired -> "USB Permission Required"
-                                is UsbConnectionState.Error -> "Tap to configure RTL-SDR"
+                                is UsbConnectionState.Error -> "Tap to configure RTL-SDR V3"
                                 UsbConnectionState.Disconnected -> "Standby • Tap to Sweep"
                             },
                             color = Color.White.copy(alpha = 0.92f),
@@ -558,8 +558,11 @@ fun HomeScreen(
                         }
                         Text(
                             text = when {
-                                isStreaming -> "STREAM • $sampleRateLabel"
-                                isUsbFdPending -> "USB FD • NEED rtl_tcp"
+                                isStreaming -> {
+                                    val mode = (uiState.usbState as UsbConnectionState.Connected).activeSamplingMode.shortLabel
+                                    "$mode • $sampleRateLabel"
+                                }
+                                isUsbFdPending -> "INIT FAILED • TAP"
                                 uiState.usbState is UsbConnectionState.PermissionRequired -> "USB PERM REQ."
                                 else -> "OFFLINE • TAP SETUP"
                             },

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.sdr.ModulationPreset
+import com.example.sdr.SamplingMode
 import com.example.sdr.SdrConstants
 import com.example.sdr.UsbConnectionState
 import com.example.ui.FoxHuntUiState
@@ -58,6 +59,7 @@ fun SdrSettingsDialog(
     onDisconnect: () -> Unit,
     onSetFrequencyHz: (Long) -> Unit,
     onSetSampleRateHz: (Int) -> Unit,
+    onSetSamplingMode: (SamplingMode) -> Unit,
     onSetModulation: (ModulationPreset) -> Unit,
     onSetGainDb: (Double) -> Unit,
     onSetAttenuatorDb: (Float) -> Unit,
@@ -118,7 +120,14 @@ fun SdrSettingsDialog(
                         color = SlatePrimary
                     )
                     Text(
-                        text = "Native librtlsdr_jni: ${if (uiState.isNativeLibLoaded) "Loaded" else "Not bundled (use rtl_tcp)"}",
+                        text = "Driver: ${if (uiState.isNativeLibLoaded) "Native librtlsdr_jni" else "Pure-Kotlin USB-OTG Direct (R820T2/R860)"}",
+                        fontSize = 11.sp,
+                        color = SlateSecondary
+                    )
+                    val selectedMode = SamplingMode.fromStoredName(uiState.settings.samplingMode)
+                    val activeMode = selectedMode.resolveForFrequency(uiState.settings.frequencyHz)
+                    Text(
+                        text = "Sampling: ${selectedMode.shortLabel} → Active: ${activeMode.label}",
                         fontSize = 11.sp,
                         color = SlateSecondary
                     )
@@ -187,8 +196,8 @@ fun SdrSettingsDialog(
                     Text("Connect rtl_tcp", fontWeight = FontWeight.Bold)
                 }
 
-                // Frequency tuning (24 - 1766 MHz R820T2 range)
-                Text("Center Frequency (24–1766 MHz)", style = MaterialTheme.typography.titleSmall)
+                // Frequency tuning (0.5 MHz Q-branch direct sampling – 1766 MHz R820T2/R860)
+                Text("Center Frequency (0.5–1766 MHz • V3)", style = MaterialTheme.typography.titleSmall)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = freqText,
@@ -208,6 +217,25 @@ fun SdrSettingsDialog(
                         Text("Tune")
                     }
                 }
+
+                // Sampling Mode (Auto <30 MHz Q-Branch / >=30 MHz Quadrature)
+                val currentSampling = SamplingMode.fromStoredName(uiState.settings.samplingMode)
+                Text("Sampling Mode (RTL-SDR V3)", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SamplingMode.entries.forEach { mode ->
+                        SoftPillChip(
+                            text = mode.shortLabel,
+                            selected = currentSampling == mode,
+                            onClick = { onSetSamplingMode(mode) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Text(
+                    text = "Auto uses Q-branch direct sampling below 30 MHz and R820T2 quadrature mixer at ≥ 30 MHz.",
+                    fontSize = 11.sp,
+                    color = SlateSecondary
+                )
 
                 // Modulation & DSP Channel Bandwidth
                 Text("Demod / DSP Channel BW", style = MaterialTheme.typography.titleSmall)
@@ -408,8 +436,8 @@ fun QuickAlertsDialog(
                 AlertRow(
                     label = "SDR Transport",
                     value = when (val u = uiState.usbState) {
-                        is UsbConnectionState.Connected -> "${u.transport} (streaming=${u.isStreamingIq})"
-                        is UsbConnectionState.UsbClaimedPendingStream -> "USB fd=${u.fileDescriptor} claimed (need rtl_tcp / librtlsdr.so)"
+                        is UsbConnectionState.Connected -> "${u.transport} • ${u.activeSamplingMode.shortLabel} (streaming=${u.isStreamingIq})"
+                        is UsbConnectionState.UsbClaimedPendingStream -> "USB fd=${u.fileDescriptor} claimed (tuner init failed)"
                         is UsbConnectionState.Connecting -> "Connecting ${u.transport}..."
                         is UsbConnectionState.PermissionRequired -> "Permission Needed"
                         is UsbConnectionState.Error -> u.message

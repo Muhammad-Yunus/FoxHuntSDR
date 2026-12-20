@@ -274,6 +274,7 @@ private fun FoxHuntApp(viewModel: FoxHuntViewModel) {
                 onDisconnect = viewModel::disconnectSdr,
                 onSetFrequencyHz = viewModel::setFrequencyHz,
                 onSetSampleRateHz = viewModel::setSampleRateHz,
+                onSetSamplingMode = viewModel::setSamplingMode,
                 onSetModulation = viewModel::setModulation,
                 onSetGainDb = viewModel::setTunerGainDb,
                 onSetAttenuatorDb = viewModel::setAttenuatorDb,

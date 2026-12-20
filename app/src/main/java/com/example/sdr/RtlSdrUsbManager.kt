@@ -75,6 +75,9 @@ class RtlSdrUsbManager(
     @Volatile
     private var currentGainDb: Double = 29.7
 
+    @Volatile
+    private var currentSamplingMode: SamplingMode = SamplingMode.AUTO
+
     private var receiverRegistered = false
 
     private val usbReceiver = object : BroadcastReceiver() {
@@ -114,10 +117,16 @@ class RtlSdrUsbManager(
         }
     }
 
-    fun configureInitialParams(freqHz: Long, sampleRateHz: Int, gainDb: Double) {
+    fun configureInitialParams(
+        freqHz: Long,
+        sampleRateHz: Int,
+        gainDb: Double,
+        samplingMode: SamplingMode = currentSamplingMode
+    ) {
         currentFreqHz = freqHz.coerceIn(SdrConstants.MIN_FREQ_HZ, SdrConstants.MAX_FREQ_HZ)
         currentSampleRateHz = if (sampleRateHz in SdrConstants.SAMPLE_RATES_HZ) sampleRateHz else SdrConstants.DEFAULT_SAMPLE_RATE_HZ
         currentGainDb = gainDb.coerceIn(0.0, 49.6)
+        currentSamplingMode = samplingMode
     }
 
     fun registerReceiver() {
@@ -248,11 +257,12 @@ class RtlSdrUsbManager(
             val initResult = driver.open(
                 sampleRateHz = currentSampleRateHz,
                 freqHz = currentFreqHz,
-                gainDb = currentGainDb
+                gainDb = currentGainDb,
+                samplingMode = currentSamplingMode
             )
             if (!initResult.success) {
                 driver.close()
-                val msg = initResult.errorMessage ?: "Direct USB-OTG init failed. Try rtl_tcp."
+                val msg = initResult.errorMessage ?: "RTL-SDR V3 USB-OTG init failed. Check OTG cable."
                 _lastError.value = msg
                 _connectionState.value = UsbConnectionState.UsbClaimedPendingStream(
                     deviceName = deviceLabel,
@@ -272,7 +282,8 @@ class RtlSdrUsbManager(
                 tunerGainDb = currentGainDb,
                 agcDisabled = true,
                 fileDescriptor = fd,
-                isStreamingIq = true
+                isStreamingIq = true,
+                activeSamplingMode = initResult.activeSamplingMode
             )
 
             // Read 16 KB bulk chunks (multiple of USB max packet 512 bytes) and emit FFT frames
@@ -379,8 +390,10 @@ class RtlSdrUsbManager(
                     throw IllegalStateException("Unexpected rtl_tcp header magic: $magic")
                 }
 
+                val resolvedMode = currentSamplingMode.resolveForFrequency(currentFreqHz)
                 // Force AGC OFF (manual gain mode = 1, RTL2832 digital AGC = 0)
                 sendTcpCommand(output, CMD_SET_SAMPLE_RATE, currentSampleRateHz)
+                sendTcpCommand(output, CMD_SET_DIRECT_SAMPLING, resolvedMode.code)
                 sendTcpCommand(output, CMD_SET_FREQ, currentFreqHz.toInt())
                 sendTcpCommand(output, CMD_SET_AGC_MODE, 0)
                 sendTcpCommand(output, CMD_SET_GAIN_MODE, 1)
@@ -392,7 +405,8 @@ class RtlSdrUsbManager(
                     sampleRateHz = currentSampleRateHz,
                     tunerGainDb = currentGainDb,
                     agcDisabled = true,
-                    isStreamingIq = true
+                    isStreamingIq = true,
+                    activeSamplingMode = resolvedMode
                 )
 
                 val iqChunk = ByteArray(SdrConstants.FFT_SIZE * 2)
@@ -427,17 +441,62 @@ class RtlSdrUsbManager(
 
     fun setFrequencyHz(freqHz: Long) {
         val clamped = freqHz.coerceIn(SdrConstants.MIN_FREQ_HZ, SdrConstants.MAX_FREQ_HZ)
+        val prevResolved = currentSamplingMode.resolveForFrequency(currentFreqHz)
+        val nextResolved = currentSamplingMode.resolveForFrequency(clamped)
         currentFreqHz = clamped
+
         if (RtlSdrNativeBridge.isNativeLibraryLoaded && activeUsbConnection != null && directDriver == null) {
             RtlSdrNativeBridge.nativeSetFrequency(clamped)
         }
         directDriver?.let { drv ->
             scope.launch(Dispatchers.IO) {
                 val ok = drv.setFrequency(clamped)
-                if (!ok) _lastError.value = "Failed to tune RTL-SDR to ${clamped / 1_000_000.0} MHz."
+                if (!ok) _lastError.value = "Failed to tune RTL-SDR V3 to ${clamped / 1_000_000.0} MHz."
             }
         }
-        sendTcpCommandAsync(CMD_SET_FREQ, clamped.toInt())
+        val current = _connectionState.value
+        if (current is UsbConnectionState.Connected && current.activeSamplingMode != nextResolved) {
+            _connectionState.value = current.copy(activeSamplingMode = nextResolved)
+        }
+        val out = tcpOut
+        if (out != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    if (prevResolved != nextResolved) {
+                        sendTcpCommand(out, CMD_SET_DIRECT_SAMPLING, nextResolved.code)
+                    }
+                    sendTcpCommand(out, CMD_SET_FREQ, clamped.toInt())
+                }.onFailure { err ->
+                    handleTcpWriteFailure(err)
+                }
+            }
+        }
+    }
+
+    fun setSamplingMode(mode: SamplingMode) {
+        currentSamplingMode = mode
+        val resolved = mode.resolveForFrequency(currentFreqHz)
+        directDriver?.let { drv ->
+            scope.launch(Dispatchers.IO) {
+                val ok = drv.setSamplingMode(mode)
+                if (!ok) _lastError.value = "Failed to switch RTL-SDR V3 to ${resolved.label}."
+            }
+        }
+        val current = _connectionState.value
+        if (current is UsbConnectionState.Connected) {
+            _connectionState.value = current.copy(activeSamplingMode = resolved)
+        }
+        val out = tcpOut
+        if (out != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    sendTcpCommand(out, CMD_SET_DIRECT_SAMPLING, resolved.code)
+                    sendTcpCommand(out, CMD_SET_FREQ, currentFreqHz.toInt())
+                }.onFailure { err ->
+                    handleTcpWriteFailure(err)
+                }
+            }
+        }
     }
 
     fun setSampleRateHz(sampleRateHz: Int) {
@@ -589,5 +648,6 @@ class RtlSdrUsbManager(
         private const val CMD_SET_GAIN_MODE = 0x03
         private const val CMD_SET_GAIN = 0x04
         private const val CMD_SET_AGC_MODE = 0x08
+        private const val CMD_SET_DIRECT_SAMPLING = 0x09
     }
 }
